@@ -1,6 +1,6 @@
 """Tests for Glances integration."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from freezegun.api import FrozenDateTimeFactory
 from glances_api.exceptions import (
@@ -56,6 +56,58 @@ async def test_setup_error(
     mock_api.return_value.get_ha_sensor_data.side_effect = error
     await hass.config_entries.async_setup(entry.entry_id)
     assert entry.state is entry_state
+
+
+@pytest.mark.parametrize(
+    ("unsupported_versions", "expected_version"),
+    [
+        ((), 5),
+        ((5,), 4),
+        ((5, 4), 3),
+    ],
+)
+async def test_api_version_fallback(
+    hass: HomeAssistant,
+    mock_api: MagicMock,
+    unsupported_versions: tuple[int, ...],
+    expected_version: int,
+) -> None:
+    """Test the newest Glances API version the server supports is used."""
+    versions: list[int] = []
+
+    def create_api(**kwargs):
+        versions.append(kwargs["version"])
+        api = MagicMock()
+        api.get_ha_sensor_data = mock_api.return_value.get_ha_sensor_data
+        if kwargs["version"] in unsupported_versions:
+            api.get_ha_sensor_data = AsyncMock(side_effect=GlancesApiNoDataAvailable)
+        return api
+
+    mock_api.side_effect = create_api
+    entry = MockConfigEntry(domain=DOMAIN, data=MOCK_USER_INPUT)
+    entry.add_to_hass(hass)
+
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert versions == [*unsupported_versions, expected_version]
+
+
+async def test_no_supported_api_version(
+    hass: HomeAssistant,
+    mock_api: MagicMock,
+) -> None:
+    """Test setup fails when the server supports no known Glances API version."""
+    mock_api.return_value.get_ha_sensor_data.side_effect = GlancesApiNoDataAvailable
+    entry = MockConfigEntry(domain=DOMAIN, data=MOCK_USER_INPUT)
+    entry.add_to_hass(hass)
+
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert mock_api.call_count == 3
 
 
 async def test_entity_unavailable_on_update_error(
